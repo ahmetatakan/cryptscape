@@ -4,22 +4,26 @@ Walks a path (default ~/.ssh), classifies each file as an SSH public key,
 an SSH private key, or something to skip, and reports on key algorithm
 strength, passphrase protection and duplicate keys.
 
-Read-only and privacy-preserving: private key material is loaded only to
-decide whether it is encrypted, and is never stored, logged or emitted.
-Only metadata (algorithm, size, public-key fingerprint, comment) ever
-leaves this module.
+Read-only and privacy-preserving: an OpenSSH-format private key is classified
+from its cleartext header alone; an unencrypted legacy PEM key is loaded only
+to derive its public fingerprint. Private material is never stored, logged or
+emitted. Only metadata (algorithm, size, public-key fingerprint, comment)
+ever leaves this module.
 """
 
 from __future__ import annotations
 
 import base64
 import hashlib
+import re
+import struct
 from pathlib import Path
 
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.serialization import (
     Encoding,
     PublicFormat,
-    load_ssh_private_key,
+    load_pem_private_key,
     load_ssh_public_key,
 )
 
@@ -37,6 +41,14 @@ PUBLIC_KEY_PREFIXES = (
 )
 
 RSA_MIN_BITS = 2048
+
+# A PEM private-key header on its own line. The captured label tells the
+# container format apart: 'OPENSSH ', 'RSA ', 'EC ', 'ENCRYPTED ' or ''.
+_PEM_PRIVATE_RE = re.compile(rb"^-----BEGIN ([A-Z0-9 ]*)PRIVATE KEY-----\s*$", re.MULTILINE)
+_OPENSSH_BODY_RE = re.compile(
+    rb"-----BEGIN OPENSSH PRIVATE KEY-----(.*?)-----END OPENSSH PRIVATE KEY-----", re.DOTALL
+)
+_OPENSSH_MAGIC = b"openssh-key-v1\x00"
 
 
 def _openssh_fingerprint(key_blob: bytes) -> str:
@@ -118,31 +130,103 @@ def _scan_public_line(target: str, line: str) -> ScanResult | None:
     return ScanResult(target=target, ok=True, summary=summary, findings=findings)
 
 
-def _scan_private(target: str, data: bytes) -> ScanResult | None:
-    """Analyze a private key: is it passphrase-protected?
+def _parse_openssh_private(data: bytes) -> tuple[bool, bytes] | None:
+    """Read the cleartext header of an OpenSSH-format private key.
 
-    The key is loaded only to answer that question. If unencrypted, we also
-    derive its public fingerprint so duplicate copies can be detected. No
-    private material is retained.
+    Returns (encrypted, public key blob), or None if the container is
+    malformed. The header names the cipher and carries the public key in the
+    clear, so the private section is never decoded.
+    """
+    match = _OPENSSH_BODY_RE.search(data)
+    if not match:
+        return None
+    try:
+        raw = base64.b64decode(b"".join(match.group(1).split()), validate=True)
+    except ValueError:
+        return None
+    if not raw.startswith(_OPENSSH_MAGIC):
+        return None
+
+    pos = len(_OPENSSH_MAGIC)
+
+    def read_string() -> bytes:
+        nonlocal pos
+        (length,) = struct.unpack_from(">I", raw, pos)
+        pos += 4
+        if pos + length > len(raw):
+            raise ValueError("truncated OpenSSH key")
+        value = raw[pos:pos + length]
+        pos += length
+        return value
+
+    try:
+        cipher = read_string()
+        read_string()  # kdf name
+        read_string()  # kdf options
+        (key_count,) = struct.unpack_from(">I", raw, pos)
+        pos += 4
+        if key_count < 1:
+            return None
+        public_blob = read_string()
+    except (struct.error, ValueError):
+        return None
+    return cipher != b"none", public_blob
+
+
+def _pem_fingerprint(data: bytes) -> str | None:
+    """Public fingerprint of an unencrypted PEM private key.
+
+    Raises ValueError if the data is not a loadable key. Returns None when the
+    key type has no OpenSSH encoding.
     """
     try:
-        key = load_ssh_private_key(data, password=None)
-        encrypted = False
-    except (ValueError, TypeError):
-        # cryptography raises when a key is encrypted and no password is given.
-        key = None
-        encrypted = True
+        key = load_pem_private_key(data, password=None)
+    except (TypeError, UnsupportedAlgorithm) as exc:
+        raise ValueError(str(exc)) from exc
+    try:
+        return _openssh_fingerprint(_blob_from_openssh(key.public_key()))
     except Exception:
-        return None  # not a private key we can interpret
+        return None
 
-    summary: dict = {"kind": "ssh private key", "encrypted": encrypted}
+
+def _scan_private(target: str, data: bytes, pem_label: str) -> ScanResult | None:
+    """Analyze a private key file: is it passphrase-protected?
+
+    pem_label is the text between 'BEGIN' and 'PRIVATE KEY' in the PEM header
+    ('OPENSSH', 'RSA', 'EC', 'DSA', 'ENCRYPTED' or '' for PKCS#8). Encryption
+    is decided from the file format itself, never by guessing from a failed
+    load. Returns None when the file only looks like a key.
+    """
+    fingerprint: str | None = None
+
+    if pem_label == "OPENSSH":
+        parsed = _parse_openssh_private(data)
+        if parsed is None:
+            return None
+        encrypted, public_blob = parsed
+        fingerprint = _openssh_fingerprint(public_blob)
+        key_format = "openssh"
+    elif pem_label == "ENCRYPTED":
+        encrypted = True
+        key_format = "pkcs8"
+    else:
+        # Legacy PEM marks encryption with a Proc-Type header line.
+        encrypted = b"Proc-Type: 4,ENCRYPTED" in data
+        key_format = "pkcs8" if pem_label == "" else "pem"
+        if not encrypted:
+            try:
+                fingerprint = _pem_fingerprint(data)
+            except ValueError:
+                return None  # a PEM header without a real key behind it
+
+    summary: dict = {"kind": "ssh private key", "format": key_format, "encrypted": encrypted}
+    if fingerprint:
+        summary["fingerprint"] = fingerprint
     findings: list[Finding] = []
 
-    if not encrypted and key is not None:
-        fingerprint = _openssh_fingerprint(_blob_from_openssh(key.public_key()))
-        summary["fingerprint"] = fingerprint
+    if not encrypted:
         findings.append(_finding(
-            target, fingerprint, "no_passphrase", Severity.HIGH,
+            target, fingerprint or target, "no_passphrase", Severity.HIGH,
             "Private key is stored without a passphrase; anyone who reads the file can use it",
             "Add a passphrase: ssh-keygen -p -f <file>.",
         ))
@@ -157,11 +241,13 @@ def _scan_file(path: str) -> list[ScanResult]:
     except OSError as exc:
         return [ScanResult(path, ok=False, error=f"cannot read: {exc}")]
 
-    text = data.decode("utf-8", "replace")
-
-    if "PRIVATE KEY" in text:
-        result = _scan_private(path, data)
+    header = _PEM_PRIVATE_RE.search(data)
+    if header:
+        label = header.group(1).decode("ascii").strip()
+        result = _scan_private(path, data, label)
         return [result] if result else []
+
+    text = data.decode("utf-8", "replace")
 
     key_lines = [
         ln.strip()

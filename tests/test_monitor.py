@@ -81,3 +81,17 @@ def test_resolved_finding_is_info_only():
     changes = diff_snapshots(prev, curr)
     assert changes[0]["kind"] == "resolved"
     assert not needs_alert(changes)
+
+
+def test_baseline_alerts_when_target_is_unreachable():
+    # A mistyped or down host must not be silently accepted as the baseline.
+    curr = _snap(ok=False, fingerprint=None, days_left=None, error="DNS resolution failed")
+    changes = diff_snapshots(None, curr)
+    assert [c["kind"] for c in changes] == ["monitored", "unreachable"]
+    assert changes[1]["detail"] == "DNS resolution failed"
+    assert needs_alert(changes)
+
+
+def test_still_unreachable_after_baseline_does_not_alert_again():
+    down = _snap(ok=False, fingerprint=None, days_left=None, error="connection refused")
+    assert diff_snapshots(down, down) == []

@@ -58,3 +58,146 @@ def test_detect_interception_bitdefender():
 
 def test_detect_interception_none_for_public_ca():
     assert _detect_interception("cn=globalsign gcc r46 ov tls ca 2025") is None
+
+
+# --- Certificate analysis and the legacy-protocol probe ----------------------
+# Uses a throwaway self-signed certificate and TLS servers on 127.0.0.1.
+
+import datetime
+import socket
+import ssl
+import threading
+import warnings
+
+import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
+
+from cryptscape.scanners import tls
+
+
+@pytest.fixture(scope="module")
+def localhost_cert(tmp_path_factory):
+    """(DER cert, cert PEM path, key PEM path) for 'localhost', valid 90 days."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=90))
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost")]), critical=False)
+        .sign(key, hashes.SHA256())
+    )
+    directory = tmp_path_factory.mktemp("tls")
+    cert_path, key_path = directory / "cert.pem", directory / "key.pem"
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_path.write_bytes(key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ))
+    return cert.public_bytes(serialization.Encoding.DER), str(cert_path), str(key_path)
+
+
+def _checks(result):
+    return {f.check for f in result.findings}
+
+
+def test_analyze_cert_flags_accepted_legacy_version(localhost_cert):
+    der = localhost_cert[0]
+    result = tls.analyze_cert("localhost:443", "localhost", der, "TLSv1.3", "TLSv1.1")
+    assert "weak_tls_version" in _checks(result)
+    assert result.summary["legacy_tls"] == "accepted (TLSv1.1)"
+
+
+@pytest.mark.parametrize("outcome", [tls.LEGACY_REJECTED, tls.LEGACY_UNTESTED])
+def test_analyze_cert_no_weak_version_without_evidence(localhost_cert, outcome):
+    result = tls.analyze_cert("localhost:443", "localhost", localhost_cert[0], "TLSv1.3", outcome)
+    assert "weak_tls_version" not in _checks(result)
+    assert result.summary["legacy_tls"] == outcome
+
+
+def test_analyze_cert_basic_findings(localhost_cert):
+    result = tls.analyze_cert("localhost:443", "other.example.com", localhost_cert[0], "TLSv1.3")
+    assert {"self_signed", "hostname_coverage"} <= _checks(result)
+    assert "cert_expiring_soon" not in _checks(result)
+
+
+def _serve(localhost_cert, minimum, maximum):
+    """Start a TLS server limited to [minimum, maximum]; return (port, close)."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            ctx.minimum_version = minimum
+            ctx.maximum_version = maximum
+        ctx.set_ciphers("DEFAULT:@SECLEVEL=0")
+    except (ValueError, ssl.SSLError):
+        pytest.skip("local OpenSSL cannot serve this TLS version")
+    ctx.load_cert_chain(localhost_cert[1], localhost_cert[2])
+
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(5)
+
+    def loop():
+        while True:
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                return
+            try:
+                ctx.wrap_socket(conn, server_side=True).close()
+            except OSError:
+                conn.close()
+
+    threading.Thread(target=loop, daemon=True).start()
+    return listener.getsockname()[1], listener.close
+
+
+def _require_legacy_client(result):
+    if result.ok and result.summary["legacy_tls"] == tls.LEGACY_UNTESTED:
+        pytest.skip("local OpenSSL cannot speak TLS 1.0/1.1")
+
+
+def test_scan_flags_server_that_still_accepts_tls11(localhost_cert):
+    port, close = _serve(localhost_cert, ssl.TLSVersion.TLSv1, ssl.TLSVersion.TLSv1_3)
+    try:
+        result = tls.scan(f"localhost:{port}", timeout=5)
+    finally:
+        close()
+    _require_legacy_client(result)
+    assert result.ok
+    assert result.summary["tls_version"] == "TLSv1.3"
+    assert result.summary["legacy_tls"] == "accepted (TLSv1.1)"
+    assert "weak_tls_version" in _checks(result)
+
+
+def test_scan_does_not_flag_modern_only_server(localhost_cert):
+    port, close = _serve(localhost_cert, ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3)
+    try:
+        result = tls.scan(f"localhost:{port}", timeout=5)
+    finally:
+        close()
+    assert result.ok
+    assert result.summary["legacy_tls"] == tls.LEGACY_REJECTED
+    assert "weak_tls_version" not in _checks(result)
+
+
+def test_scan_reads_cert_from_legacy_only_server(localhost_cert):
+    # Regression: a TLS 1.0-only server used to be reported as a handshake error.
+    port, close = _serve(localhost_cert, ssl.TLSVersion.TLSv1, ssl.TLSVersion.TLSv1)
+    try:
+        result = tls.scan(f"localhost:{port}", timeout=5)
+    finally:
+        close()
+    if not result.ok:
+        pytest.skip("local OpenSSL cannot speak TLS 1.0")
+    assert result.summary["tls_version"] == "TLSv1"
+    assert "weak_tls_version" in _checks(result)

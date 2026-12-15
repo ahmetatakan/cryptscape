@@ -5,14 +5,17 @@ Verification is intentionally disabled (CERT_NONE) so that expired, self-signed
 or otherwise invalid certificates are still retrieved and inspected -- the whole
 point is to report on bad certs, not to reject them.
 
-This scanner is read-only: it performs a single handshake per target and never
-sends application data.
+This scanner is read-only: it performs two handshakes per target (a normal one
+to read the certificate, and a probe capped at TLS 1.1 to see whether the
+server still accepts deprecated protocol versions) and never sends
+application data.
 """
 
 from __future__ import annotations
 
 import socket
 import ssl
+import warnings
 from datetime import datetime, timezone
 
 from cryptography import x509
@@ -31,8 +34,13 @@ EXPIRY_MEDIUM_DAYS = 30
 # Minimum acceptable RSA modulus size.
 RSA_MIN_BITS = 2048
 
-# Negotiated protocol versions we flag as weak.
-WEAK_TLS_VERSIONS = {"SSLv2", "SSLv3", "TLSv1", "TLSv1.1"}
+# Outcome of the legacy-protocol probe when no deprecated version was accepted.
+LEGACY_REJECTED = "rejected"
+LEGACY_UNTESTED = "untested"
+
+# OpenSSL error reasons meaning the local build cannot speak TLS 1.0/1.1 at
+# all, so the probe says nothing about the server.
+_PROBE_UNAVAILABLE_REASONS = {"NO_PROTOCOLS_AVAILABLE", "NO_CIPHERS_AVAILABLE"}
 
 # Signature hash algorithms considered broken for certificates.
 WEAK_SIG_HASHES = {"md5", "sha1"}
@@ -111,6 +119,17 @@ def parse_target(target: str) -> tuple[str, int]:
     return target, DEFAULT_PORT
 
 
+def _handshake(ctx: ssl.SSLContext, host: str, port: int,
+               timeout: float) -> tuple[bytes | None, str | None]:
+    """Handshake with ctx and return (DER leaf cert, negotiated TLS version)."""
+    with socket.create_connection((host, port), timeout=timeout) as sock:
+        # server_hostname sets SNI, so vhosts return the right certificate.
+        with ctx.wrap_socket(sock, server_hostname=host) as ssock:
+            der = ssock.getpeercert(binary_form=True)
+            version = ssock.version()
+    return der, version
+
+
 def _fetch_leaf_cert(host: str, port: int, timeout: float) -> tuple[bytes | None, str | None]:
     """Return (DER-encoded leaf cert, negotiated TLS version).
 
@@ -120,12 +139,50 @@ def _fetch_leaf_cert(host: str, port: int, timeout: float) -> tuple[bytes | None
     # We want the cert even when it is invalid, so turn verification off.
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
-    with socket.create_connection((host, port), timeout=timeout) as sock:
-        # server_hostname sets SNI, so vhosts return the right certificate.
-        with ctx.wrap_socket(sock, server_hostname=host) as ssock:
-            der = ssock.getpeercert(binary_form=True)
-            version = ssock.version()
-    return der, version
+    return _handshake(ctx, host, port, timeout)
+
+
+def _legacy_context() -> ssl.SSLContext:
+    """A client context that can only negotiate TLS 1.0 or 1.1."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    with warnings.catch_warnings():
+        # Python warns that these versions are deprecated; that is the point.
+        warnings.simplefilter("ignore", DeprecationWarning)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1
+        ctx.maximum_version = ssl.TLSVersion.TLSv1_1
+    # Modern OpenSSL only allows TLS 1.0/1.1 at security level 0.
+    ctx.set_ciphers("DEFAULT:@SECLEVEL=0")
+    return ctx
+
+
+def _probe_legacy_tls(host: str, port: int,
+                      timeout: float) -> tuple[str, bytes | None]:
+    """Check whether the server accepts a deprecated protocol version.
+
+    The default client context refuses anything below TLS 1.2, so a normal
+    handshake can never reveal this; it takes a handshake capped at TLS 1.1.
+    Returns (outcome, DER leaf cert). The outcome is the accepted version
+    (e.g. 'TLSv1.1'), LEGACY_REJECTED, or LEGACY_UNTESTED when the probe
+    could not give an answer.
+    """
+    try:
+        ctx = _legacy_context()
+    except (ValueError, ssl.SSLError):
+        return LEGACY_UNTESTED, None  # local OpenSSL built without TLS 1.0/1.1
+    try:
+        der, version = _handshake(ctx, host, port, timeout)
+    except ssl.SSLError as exc:
+        if getattr(exc, "reason", None) in _PROBE_UNAVAILABLE_REASONS:
+            return LEGACY_UNTESTED, None
+        return LEGACY_REJECTED, None
+    except TimeoutError:
+        return LEGACY_UNTESTED, None
+    except OSError:
+        # Servers commonly refuse an old ClientHello by dropping the connection.
+        return LEGACY_REJECTED, None
+    return (version or LEGACY_UNTESTED), der
 
 
 def _common_name(name: x509.Name) -> str:
@@ -186,8 +243,13 @@ def _describe_key(public_key: object) -> tuple[str, int | None]:
     return type(public_key).__name__, None
 
 
-def analyze_cert(target: str, hostname: str, der: bytes, tls_version: str | None) -> ScanResult:
-    """Parse a DER certificate and build a ScanResult with findings."""
+def analyze_cert(target: str, hostname: str, der: bytes, tls_version: str | None,
+                 legacy_tls: str = LEGACY_UNTESTED) -> ScanResult:
+    """Parse a DER certificate and build a ScanResult with findings.
+
+    legacy_tls is the outcome of _probe_legacy_tls: an accepted deprecated
+    version, LEGACY_REJECTED or LEGACY_UNTESTED.
+    """
     cert = x509.load_der_x509_certificate(der)
     now = datetime.now(timezone.utc)
 
@@ -211,6 +273,8 @@ def analyze_cert(target: str, hostname: str, der: bytes, tls_version: str | None
         "key": key_desc,
         "signature_hash": sig_hash_name,
         "tls_version": tls_version or "unknown",
+        "legacy_tls": legacy_tls if legacy_tls in (LEGACY_REJECTED, LEGACY_UNTESTED)
+        else f"accepted ({legacy_tls})",
         "not_before": not_before.date().isoformat(),
         "not_after": not_after.date().isoformat(),
         "days_left": days_left,
@@ -327,11 +391,11 @@ def analyze_cert(target: str, hostname: str, der: bytes, tls_version: str | None
             )
 
     # --- Protocol ---
-    if tls_version in WEAK_TLS_VERSIONS:
+    if legacy_tls not in (LEGACY_REJECTED, LEGACY_UNTESTED):
         add(
             "weak_tls_version",
             Severity.MEDIUM,
-            f"Handshake negotiated {tls_version}, a deprecated protocol version",
+            f"Server accepts {legacy_tls}, a deprecated protocol version",
             "Disable TLS 1.1 and below; require TLS 1.2+ (prefer 1.3).",
         )
 
@@ -356,6 +420,7 @@ def scan(target: str, timeout: float = 10.0) -> ScanResult:
     label = f"{host}:{port}"
     try:
         der, version = _fetch_leaf_cert(host, port, timeout)
+        legacy_tls, _ = _probe_legacy_tls(host, port, timeout)
     except (socket.timeout, TimeoutError):
         return ScanResult(label, ok=False, error="connection timed out")
     except socket.gaierror as exc:
@@ -363,11 +428,16 @@ def scan(target: str, timeout: float = 10.0) -> ScanResult:
     except ConnectionRefusedError:
         return ScanResult(label, ok=False, error="connection refused")
     except ssl.SSLError as exc:
-        return ScanResult(label, ok=False, error=f"TLS handshake failed: {exc}")
+        # A server that only speaks TLS 1.0/1.1 fails the modern handshake;
+        # read its certificate through the legacy one and report it as weak.
+        legacy_tls, der = _probe_legacy_tls(host, port, timeout)
+        if legacy_tls in (LEGACY_REJECTED, LEGACY_UNTESTED):
+            return ScanResult(label, ok=False, error=f"TLS handshake failed: {exc}")
+        version = legacy_tls
     except OSError as exc:
         return ScanResult(label, ok=False, error=f"connection failed: {exc}")
 
     if der is None:
         return ScanResult(label, ok=False, error="peer presented no certificate")
 
-    return analyze_cert(label, host, der, version)
+    return analyze_cert(label, host, der, version, legacy_tls)

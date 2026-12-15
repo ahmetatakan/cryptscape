@@ -80,6 +80,12 @@ def diff_snapshots(prev: dict[str, Any] | None, curr: dict[str, Any]) -> list[di
         # First time: record a baseline, but also surface any findings that
         # already exist so the operator sees problems present from day one.
         changes = [{"kind": "monitored", "severity": "info", "detail": "now under monitoring"}]
+        if not curr.get("ok"):
+            # A target that cannot be scanned on day one is usually a typo or
+            # an outage; either way the operator must hear about it.
+            changes.append({"kind": "unreachable", "severity": "high",
+                            "detail": curr.get("error") or "target is unreachable"})
+            return changes
         for check, severity in sorted(curr.get("findings", {}).items()):
             if check in _INFO_NOISE:
                 continue

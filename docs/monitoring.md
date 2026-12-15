@@ -65,7 +65,7 @@ trigger the webhook). `info` changes are reported but never alert.
 | `new_finding` | finding's | A finding appeared that wasn't there last run |
 | `resolved` | info | A finding that was there last run is gone |
 | `expiry_threshold` | medium / high | `days_left` crossed below 30 (medium), or 7 / 0 (high) |
-| `unreachable` | high | Was reachable, now the scan fails |
+| `unreachable` | high | Was reachable and now the scan fails, or the target cannot be scanned on its very first run (typo, outage) |
 | `recovered` | info | Was unreachable, now reachable again |
 
 The always-present informational notes (`quantum_vulnerable_signature`,

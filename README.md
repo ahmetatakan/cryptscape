@@ -81,8 +81,8 @@ Also runs as a module: `python -m cryptscape tls example.com`.
 
 | Code | Meaning |
 |---|---|
-| 0 | Scan ran, no high/critical findings (or, for monitor, no alert-worthy change) |
-| 1 | Usage or input error |
+| 0 | Every target was scanned, no high/critical findings (or, for monitor, no alert-worthy change) |
+| 1 | Usage or input error, or a target could not be scanned (unreachable host, unreadable key file) |
 | 2 | At least one high/critical finding, or an alert-worthy change (useful in CI) |
 
 ## What is checked (TLS)
@@ -93,18 +93,18 @@ Also runs as a module: `python -m cryptscape tls example.com`.
 - Self-signed certificate
 - Hostname coverage: is the scanned host in the certificate SAN (with wildcard matching)
 - CDN/proxy edge certificate (`behind_proxy`) and local TLS interception / MITM (`tls_interception`)
-- Weak negotiated TLS version
+- Deprecated protocol support: a second handshake capped at TLS 1.1 checks whether the server still accepts TLS 1.0/1.1 (`weak_tls_version`); the summary shows `legacy tls: accepted / rejected / untested`
 - Quantum-vulnerable signature algorithm (informational)
 
 ## What is checked (SSH)
 
-- Passphrase-less private key
+- Passphrase-less private key (OpenSSH, legacy PEM and PKCS#8 formats)
 - Duplicated private key material (same key in several files)
 - Weak / dead algorithm: `ssh-dss`, RSA < 2048-bit
 - `ecdsa` key (RNG nonce dependence — prefer Ed25519)
 - Quantum-vulnerable key algorithm (informational)
 
-> Privacy: private key material is **never** read or emitted; it is loaded only to answer "is it encrypted?". The only output is metadata (algorithm, size, fingerprint, comment).
+> Privacy: private key material is **never** emitted. OpenSSH-format keys are classified from their cleartext header alone; an unencrypted legacy PEM key is loaded only to derive its public fingerprint. The only output is metadata (algorithm, size, fingerprint, comment).
 
 ## Out of scope (by design)
 

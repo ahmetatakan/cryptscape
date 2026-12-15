@@ -2,11 +2,13 @@
 
 Usage:
     cryptscape tls HOST[:PORT] [HOST ...] [--hosts FILE] [--json] [--timeout N]
+    cryptscape ssh [PATH ...] [--json]
+    cryptscape monitor HOST[:PORT] [HOST ...] [--state FILE] [--webhook URL]
 
 Exit codes:
-    0  scan ran, no high/critical findings
-    1  usage or input error
-    2  scan ran, at least one high or critical finding (useful in CI)
+    0  every target was scanned, no high/critical findings
+    1  usage or input error, or a target could not be scanned
+    2  at least one high or critical finding (useful in CI)
 """
 
 from __future__ import annotations
@@ -39,6 +41,19 @@ def _has_actionable_findings(results: Sequence[ScanResult]) -> bool:
     return any(
         f.severity in actionable for r in results for f in r.findings
     )
+
+
+def _exit_code(results: Sequence[ScanResult]) -> int:
+    """Exit code for a scan: findings win over scan failures.
+
+    A target that could not be scanned must not look clean, otherwise a
+    mistyped host or an unreadable key file passes CI silently.
+    """
+    if _has_actionable_findings(results):
+        return 2
+    if any(not r.ok for r in results):
+        return 1
+    return 0
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -110,7 +125,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             report.print_results(results)
 
-        return 2 if _has_actionable_findings(results) else 0
+        return _exit_code(results)
 
     if args.command == "ssh":
         paths = list(args.paths) or [os.path.expanduser("~/.ssh")]
@@ -128,7 +143,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             report.print_results(results)
 
-        return 2 if _has_actionable_findings(results) else 0
+        return _exit_code(results)
 
     if args.command == "monitor":
         targets = list(args.targets)
