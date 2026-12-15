@@ -266,6 +266,15 @@ def _describe_key(public_key: object) -> tuple[str, int | None]:
     return type(public_key).__name__, None
 
 
+def _describe_legacy(legacy_tls: str) -> str:
+    """Human-readable summary of the legacy-protocol probe outcome."""
+    if legacy_tls == LEGACY_REJECTED:
+        return "not accepted (good: server refuses TLS 1.0/1.1)"
+    if legacy_tls == LEGACY_UNTESTED:
+        return "not tested (probe could not run)"
+    return f"{legacy_tls} accepted (deprecated protocol still enabled)"
+
+
 def analyze_cert(target: str, hostname: str, der: bytes, tls_version: str | None,
                  legacy_tls: str = LEGACY_UNTESTED) -> ScanResult:
     """Parse a DER certificate and build a ScanResult with findings.
@@ -297,8 +306,7 @@ def analyze_cert(target: str, hostname: str, der: bytes, tls_version: str | None
         "key": key_desc,
         "signature_hash": sig_hash_name,
         "tls_version": tls_version or "unknown",
-        "legacy_tls": legacy_tls if legacy_tls in (LEGACY_REJECTED, LEGACY_UNTESTED)
-        else f"accepted ({legacy_tls})",
+        "legacy_tls": _describe_legacy(legacy_tls),
         "not_before": not_before.date().isoformat(),
         "not_after": not_after.date().isoformat(),
         "days_left": days_left,

@@ -113,14 +113,15 @@ def test_analyze_cert_flags_accepted_legacy_version(localhost_cert):
     der = localhost_cert[0]
     result = tls.analyze_cert("localhost:443", "localhost", der, "TLSv1.3", "TLSv1.1")
     assert "weak_tls_version" in _checks(result)
-    assert result.summary["legacy_tls"] == "accepted (TLSv1.1)"
+    assert result.summary["legacy_tls"].startswith("TLSv1.1 accepted")
 
 
 @pytest.mark.parametrize("outcome", [tls.LEGACY_REJECTED, tls.LEGACY_UNTESTED])
 def test_analyze_cert_no_weak_version_without_evidence(localhost_cert, outcome):
     result = tls.analyze_cert("localhost:443", "localhost", localhost_cert[0], "TLSv1.3", outcome)
     assert "weak_tls_version" not in _checks(result)
-    assert result.summary["legacy_tls"] == outcome
+    assert result.summary["legacy_tls"].startswith(
+        "not accepted" if outcome == tls.LEGACY_REJECTED else "not tested")
 
 
 def test_analyze_cert_basic_findings(localhost_cert):
@@ -162,7 +163,7 @@ def _serve(localhost_cert, minimum, maximum):
 
 
 def _require_legacy_client(result):
-    if result.ok and result.summary["legacy_tls"] == tls.LEGACY_UNTESTED:
+    if result.ok and result.summary["legacy_tls"].startswith("not tested"):
         pytest.skip("local OpenSSL cannot speak TLS 1.0/1.1")
 
 
@@ -175,7 +176,7 @@ def test_scan_flags_server_that_still_accepts_tls11(localhost_cert):
     _require_legacy_client(result)
     assert result.ok
     assert result.summary["tls_version"] == "TLSv1.3"
-    assert result.summary["legacy_tls"] == "accepted (TLSv1.1)"
+    assert result.summary["legacy_tls"].startswith("TLSv1.1 accepted")
     assert "weak_tls_version" in _checks(result)
 
 
@@ -186,7 +187,7 @@ def test_scan_does_not_flag_modern_only_server(localhost_cert):
     finally:
         close()
     assert result.ok
-    assert result.summary["legacy_tls"] == tls.LEGACY_REJECTED
+    assert result.summary["legacy_tls"].startswith("not accepted")
     assert "weak_tls_version" not in _checks(result)
 
 

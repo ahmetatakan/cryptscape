@@ -94,7 +94,7 @@ Also runs as a module: `python -m cryptscape tls example.com`.
 - Self-signed certificate
 - Hostname coverage: is the scanned host in the certificate SAN (wildcard matching, IP SANs for IP targets; a certificate with no SAN at all is flagged)
 - CDN/proxy edge certificate (`behind_proxy`) and local TLS interception / MITM (`tls_interception`)
-- Deprecated protocol support: a second handshake capped at TLS 1.1 checks whether the server still accepts TLS 1.0/1.1 (`weak_tls_version`); the summary shows `legacy tls: accepted / rejected / untested`
+- Deprecated protocol support: a second handshake capped at TLS 1.1 checks whether the server still accepts TLS 1.0/1.1 (`weak_tls_version`); the summary line `legacy tls` reads `not accepted` (good), `TLSv1.x accepted` (finding) or `not tested`
 - Quantum-vulnerable signature algorithm (informational)
 
 ## What is checked (SSH)
