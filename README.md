@@ -51,6 +51,7 @@ this doubles as a dry run: you see exactly what *would* leave the machine.
 ```bash
 cryptscape ssh ~/.ssh --emit-report --policy strict      # most private
 cryptscape tls example.com --emit-report                 # balanced (default)
+cryptscape tls example.com --emit-report --policy open   # adds public cert details (SAN, issuer, fingerprint)
 ```
 
 See **[docs/agent-payload.md](docs/agent-payload.md)** for the payload schema, the opaque-id scheme and the redaction policies.
@@ -91,7 +92,7 @@ Also runs as a module: `python -m cryptscape tls example.com`.
 - Weak key: RSA < 2048-bit, DSA
 - Broken signature algorithm: MD5 / SHA-1
 - Self-signed certificate
-- Hostname coverage: is the scanned host in the certificate SAN (with wildcard matching)
+- Hostname coverage: is the scanned host in the certificate SAN (wildcard matching, IP SANs for IP targets; a certificate with no SAN at all is flagged)
 - CDN/proxy edge certificate (`behind_proxy`) and local TLS interception / MITM (`tls_interception`)
 - Deprecated protocol support: a second handshake capped at TLS 1.1 checks whether the server still accepts TLS 1.0/1.1 (`weak_tls_version`); the summary shows `legacy tls: accepted / rejected / untested`
 - Quantum-vulnerable signature algorithm (informational)

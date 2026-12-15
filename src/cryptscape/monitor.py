@@ -32,6 +32,10 @@ _EXPIRY_THRESHOLDS = (30, 7, 0)
 # Severities that make a change worth alerting on.
 _ALERT_SEVERITIES = {"critical", "high", "medium"}
 
+# Upper bound on undelivered webhook alerts kept in the state file, so a
+# webhook that stays down cannot grow the file without limit.
+MAX_PENDING_ALERTS = 200
+
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -39,19 +43,31 @@ def _now() -> str:
 
 def load_state(path: str) -> dict[str, Any]:
     """Load the state file, or return an empty baseline if absent/unreadable."""
+    empty: dict[str, Any] = {"version": STATE_VERSION, "targets": {}, "pending": []}
     try:
         with open(path, encoding="utf-8") as handle:
             data = json.load(handle)
     except (OSError, json.JSONDecodeError):
-        return {"version": STATE_VERSION, "targets": {}}
-    if not isinstance(data, dict) or "targets" not in data:
-        return {"version": STATE_VERSION, "targets": {}}
+        return empty
+    if not isinstance(data, dict) or not isinstance(data.get("targets"), dict):
+        return empty
+    if not isinstance(data.get("pending"), list):
+        data["pending"] = []
     return data
 
 
-def save_state(path: str, targets: dict[str, Any]) -> None:
-    """Write the new baseline atomically-ish (write temp, then replace)."""
-    payload = {"version": STATE_VERSION, "updated_at": _now(), "targets": targets}
+def save_state(path: str, targets: dict[str, Any],
+               pending: list[dict[str, Any]] | None = None) -> None:
+    """Write the state atomically-ish (write temp, then replace).
+
+    pending holds alerts a webhook has not accepted yet.
+    """
+    payload = {
+        "version": STATE_VERSION,
+        "updated_at": _now(),
+        "targets": targets,
+        "pending": pending or [],
+    }
     tmp = Path(path).with_suffix(Path(path).suffix + ".tmp")
     tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
     tmp.replace(path)
@@ -144,11 +160,13 @@ def run(targets: list[str], state_path: str, timeout: float = 10.0
     """Scan targets, diff against state, persist the new baseline.
 
     Returns a (target, changes) pair per target. Does not send alerts; the
-    caller decides what to do with alert-worthy changes.
+    caller decides what to do with alert-worthy changes. Baselines of targets
+    that are not part of this run are kept, so one state file can serve runs
+    over different target lists.
     """
     state = load_state(state_path)
-    prev_targets = state.get("targets", {})
-    new_targets: dict[str, Any] = {}
+    prev_targets = state["targets"]
+    new_targets: dict[str, Any] = dict(prev_targets)
     outcomes: list[tuple[str, list[dict[str, str]]]] = []
 
     for target in targets:
@@ -159,24 +177,44 @@ def run(targets: list[str], state_path: str, timeout: float = 10.0
         new_targets[label] = curr
         outcomes.append((label, changes))
 
-    save_state(state_path, new_targets)
+    save_state(state_path, new_targets, state["pending"])
     return outcomes
 
 
 def send_webhook(url: str, outcomes: list[tuple[str, list[dict[str, str]]]],
-                 timeout: float = 10.0) -> str | None:
+                 state_path: str | None = None, timeout: float = 10.0) -> str | None:
     """POST alert-worthy outcomes to a webhook. Returns an error string or None.
 
     Only targets with alert-worthy changes are included. The payload carries
     infrastructure data only (host names, check ids) -- no secrets.
+
+    With state_path, delivery survives a webhook outage: because the baseline
+    is already updated, a failed alert would never be detected again, so it
+    is queued in the state file and re-sent ahead of the next run's alerts.
     """
+    detected_at = _now()
     alerts = [
-        {"target": label, "changes": changes}
+        {"target": label, "detected_at": detected_at, "changes": changes}
         for label, changes in outcomes
         if needs_alert(changes)
     ]
+    if state_path:
+        alerts = load_state(state_path)["pending"] + alerts
     if not alerts:
         return None
+
+    error = _post_alerts(url, alerts, timeout)
+
+    if state_path:
+        pending = alerts[-MAX_PENDING_ALERTS:] if error else []
+        save_state(state_path, load_state(state_path)["targets"], pending)
+        if error:
+            error += f"; {len(pending)} alert(s) queued for the next run"
+    return error
+
+
+def _post_alerts(url: str, alerts: list[dict[str, Any]], timeout: float) -> str | None:
+    """POST the alert payload. Returns an error string or None."""
 
     body = json.dumps({
         "tool": "cryptscape",

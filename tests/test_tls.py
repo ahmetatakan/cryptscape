@@ -201,3 +201,55 @@ def test_scan_reads_cert_from_legacy_only_server(localhost_cert):
         pytest.skip("local OpenSSL cannot speak TLS 1.0")
     assert result.summary["tls_version"] == "TLSv1"
     assert "weak_tls_version" in _checks(result)
+
+
+# --- SAN coverage -------------------------------------------------------------
+
+import ipaddress
+
+
+def _cert_der(san_entries):
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "legacy.example.com")])
+    issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Test CA")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    builder = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(issuer)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=90))
+    )
+    if san_entries:
+        builder = builder.add_extension(x509.SubjectAlternativeName(san_entries), critical=False)
+    return builder.sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.DER)
+
+
+def _coverage_details(der, hostname):
+    result = tls.analyze_cert(f"{hostname}:443", hostname, der, "TLSv1.3")
+    return [f.detail for f in result.findings if f.check == "hostname_coverage"]
+
+
+def test_cert_without_san_is_flagged_even_if_cn_matches():
+    details = _coverage_details(_cert_der([]), "legacy.example.com")
+    assert len(details) == 1 and "no Subject Alternative Name" in details[0]
+
+
+def test_ip_target_is_matched_against_ip_san():
+    der = _cert_der([x509.IPAddress(ipaddress.ip_address("192.0.2.10"))])
+    assert _coverage_details(der, "192.0.2.10") == []
+    assert len(_coverage_details(der, "192.0.2.11")) == 1
+
+
+def test_ip_target_is_not_covered_by_dns_san():
+    der = _cert_der([x509.DNSName("192.0.2.10")])
+    assert len(_coverage_details(der, "192.0.2.10")) == 1
+
+
+def test_ip_san_appears_in_summary():
+    der = _cert_der([x509.DNSName("a.example.com"),
+                     x509.IPAddress(ipaddress.ip_address("192.0.2.10"))])
+    result = tls.analyze_cert("a.example.com:443", "a.example.com", der, "TLSv1.3")
+    assert result.summary["san"] == ["a.example.com", "192.0.2.10"]

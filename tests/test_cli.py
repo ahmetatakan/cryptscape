@@ -43,3 +43,14 @@ def test_ssh_command_fails_on_unreadable_file(monkeypatch, capsys):
     monkeypatch.setattr(cli.ssh, "scan_paths", lambda paths: [unreadable])
     assert cli.main(["ssh", "/keys", "--json"]) == 1
     capsys.readouterr()
+
+
+def test_emit_report_fails_cleanly_on_corrupt_agent_config(monkeypatch, tmp_path, capsys):
+    config = tmp_path / "agent.json"
+    config.write_text("not json")
+    monkeypatch.setattr(cli.redact, "_CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(cli.redact, "_CONFIG_FILE", config)
+    monkeypatch.setattr(cli.tls, "scan", lambda target, timeout: _result())
+    assert cli.main(["tls", "example.com", "--emit-report"]) == 1
+    captured = capsys.readouterr()
+    assert "agent config" in captured.err and captured.out == ""

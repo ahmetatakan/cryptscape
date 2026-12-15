@@ -56,6 +56,18 @@ def _exit_code(results: Sequence[ScanResult]) -> int:
     return 0
 
 
+def _print_agent_report(results: Sequence[ScanResult], policy: str) -> bool:
+    """Print the masked agent report. Returns False if the agent config is unusable."""
+    try:
+        salt, agent_id = redact.load_agent()
+    except redact.AgentConfigError as exc:
+        print(f"agent config: {exc}", file=sys.stderr)
+        return False
+    print(json.dumps(redact.build_report(list(results), policy, salt, agent_id),
+                     indent=2, ensure_ascii=False))
+    return True
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="cryptscape",
@@ -117,9 +129,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         results = [tls.scan(t, timeout=args.timeout) for t in targets]
 
         if args.emit_report:
-            salt, agent_id = redact.load_agent()
-            print(json.dumps(redact.build_report(results, args.policy, salt, agent_id),
-                             indent=2, ensure_ascii=False))
+            if not _print_agent_report(results, args.policy):
+                return 1
         elif args.json:
             print(report.to_json(results))
         else:
@@ -135,9 +146,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
 
         if args.emit_report:
-            salt, agent_id = redact.load_agent()
-            print(json.dumps(redact.build_report(results, args.policy, salt, agent_id),
-                             indent=2, ensure_ascii=False))
+            if not _print_agent_report(results, args.policy):
+                return 1
         elif args.json:
             print(report.to_json(results))
         else:
@@ -168,7 +178,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             report.print_monitor(outcomes)
 
         if args.webhook:
-            error = monitor.send_webhook(args.webhook, outcomes)
+            error = monitor.send_webhook(args.webhook, outcomes, state_path=args.state)
             if error:
                 print(f"webhook: {error}", file=sys.stderr)
 

@@ -43,12 +43,20 @@ JSON holding one snapshot per target — the minimum needed to detect change:
       "findings": { "quantum_vulnerable_signature": "info" },
       "scanned_at": "2026-12-15T07:00:00+00:00"
     }
-  }
+  },
+  "pending": []
 }
 ```
 
 It is rewritten on every run (write-temp-then-replace, so a crash can't leave
-a half-written file). Delete it to reset the baseline. It contains only
+a half-written file). Delete it to reset the baseline.
+
+A run only updates the targets it scanned; baselines of other targets in the
+file are kept, so several jobs with different target lists can share one
+state file. To stop tracking a target, remove its entry from `targets`.
+
+`pending` holds alerts a webhook has not accepted yet (see
+[Failure handling](#failure-handling)). It contains only
 infrastructure metadata — no private keys, no secrets.
 
 ## Change types
@@ -96,6 +104,7 @@ alert-worthy change. If nothing alert-worthy happened, no request is sent.
   "alerts": [
     {
       "target": "example.com:443",
+      "detected_at": "2026-12-15T07:00:12+00:00",
       "changes": [
         {
           "kind": "cert_changed",
@@ -117,6 +126,8 @@ alert-worthy change. If nothing alert-worthy happened, no request is sent.
   are omitted.
 - Each target's `changes` is the full change list for that target (it may
   include `info` changes alongside the alert-worthy ones).
+- `detected_at` is when the run saw the change. It is older than `time` for
+  alerts that were queued after a failed delivery.
 
 ### Security
 
@@ -131,6 +142,13 @@ A webhook that is unreachable or returns an error does not crash the run or
 change the exit code: the failure is printed to stderr (`webhook: …`) and the
 scan/report/state-update still complete. Monitoring never depends on the
 notification channel being up.
+
+An undelivered alert is not lost. The baseline has already moved on, so the
+change would never be detected again; instead the alert is stored under
+`pending` in the state file and sent ahead of the next run's alerts, until
+the webhook accepts it. The stderr message says how many alerts are queued.
+At most 200 are kept (oldest dropped first). Queueing only happens on runs
+that pass `--webhook`.
 
 ### Slack / Teams
 

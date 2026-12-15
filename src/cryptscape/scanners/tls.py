@@ -13,6 +13,7 @@ application data.
 
 from __future__ import annotations
 
+import ipaddress
 import socket
 import ssl
 import warnings
@@ -206,6 +207,28 @@ def _subject_alt_names(cert: x509.Certificate) -> list[str]:
     return ext.value.get_values_for_type(x509.DNSName)
 
 
+def _san_ip_addresses(cert: x509.Certificate) -> list[str]:
+    """IP addresses from the Subject Alternative Name extension."""
+    try:
+        ext = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName)
+    except x509.ExtensionNotFound:
+        return []
+    return [str(ip) for ip in ext.value.get_values_for_type(x509.IPAddress)]
+
+
+def _is_covered(host: str, dns_names: list[str], ip_addresses: list[str]) -> bool:
+    """Whether the scanned host is covered by the certificate's SAN.
+
+    An IP literal is only ever matched against IP entries, a name only
+    against DNS entries (RFC 6125).
+    """
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return any(_host_matches(host, name) for name in dns_names)
+    return any(ipaddress.ip_address(ip) == address for ip in ip_addresses)
+
+
 def _host_matches(host: str, pattern: str) -> bool:
     """Whether a hostname is covered by a SAN entry (RFC 6125).
 
@@ -264,7 +287,8 @@ def analyze_cert(target: str, hostname: str, der: bytes, tls_version: str | None
     days_left = (not_after - now).days
 
     key_desc = f"{key_label} {key_bits}-bit" if key_bits else key_label
-    san = _subject_alt_names(cert)
+    san_ips = _san_ip_addresses(cert)
+    san = _subject_alt_names(cert) + san_ips
 
     summary = {
         "subject": subject_cn,
@@ -353,7 +377,14 @@ def analyze_cert(target: str, hostname: str, der: bytes, tls_version: str | None
         )
 
     # --- Hostname coverage ---
-    if san and not any(_host_matches(hostname, name) for name in san):
+    if not san:
+        add(
+            "hostname_coverage",
+            Severity.HIGH,
+            "Certificate has no Subject Alternative Name; modern clients ignore the CN and reject it",
+            "Reissue the certificate with the hostname in the SAN extension.",
+        )
+    elif not _is_covered(hostname, san, san_ips):
         add(
             "hostname_coverage",
             Severity.HIGH,

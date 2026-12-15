@@ -25,10 +25,10 @@ never *what the secret is* or *who it belongs to*.
 
 | Field | Example | Sensitive? | Treatment |
 |---|---|---|---|
-| host:port | `example.com:443` | Low — infra, but already public | `balanced`/`open`: sent; `strict`: replaced by `asset.id` |
-| subject / SAN | `*.example.com` | Low — public in the handshake | `balanced`/`open`: sent; `strict`: dropped |
-| issuer | `Sectigo … DV R36` | No — public | Sent |
-| leaf fingerprint | `sha256:17221dd3…` | No — public | Used to derive `asset.id`; `balanced`+ may also send it |
+| host:port | `example.com:443` | Low — infra, but already public | `balanced`/`open`: sent as `label`; `strict`: replaced by `asset.id` |
+| subject / SAN | `*.example.com` | Low — public in the handshake, but maps your infrastructure | `open` only |
+| issuer | `Sectigo … DV R36` | Low — public | `open` only |
+| leaf fingerprint | `sha256:17221dd3…` | Low — public | Used to derive `asset.id`; the raw value is sent under `open` only |
 | days_left / key / algorithm | `78`, `RSA 2048` | No | Sent |
 
 ### Free-text `detail`
@@ -54,8 +54,11 @@ natural_id = "<target>|<leaf-or-public-key fingerprint>"
   fingerprint, so the same file or host maps to the same id across runs
   (history/trends), while two copies of one key get two different ids —
   linked only by the duplicate `group`.
-- **`agent_salt`** is a 32-byte random value generated at install, stored
-  `0600` in the agent config, and **never sent**.
+- **`agent_salt`** is a 32-byte random value generated on first use, stored
+  in `~/.config/cryptscape/agent.json` (created `0600`), and **never sent**.
+  If that file is corrupt the agent stops with an error rather than
+  generating a new salt, because a new salt changes every `asset.id` and
+  would orphan the history on the backend.
 - **Opaque:** without the salt, the id cannot be reversed to a fingerprint or
   host — even if the cloud database leaks.
 - **Correlation-resistant across tenants:** the salt is per-organization, so
@@ -72,12 +75,16 @@ is dropped at **all** levels (KVKK: never ship an email/name).
 
 | Field | `strict` | `balanced` (default) | `open` |
 |---|---|---|---|
-| TLS host / SAN / subject | opaque id only | sent | sent |
-| TLS leaf fingerprint | ✗ | sent | sent |
+| TLS host:port (`label`) | ✗ (opaque id only) | sent | sent |
+| TLS subject / SAN / issuer / leaf fingerprint | ✗ | ✗ | sent |
 | SSH path | ✗ | file name + `~` | file name + `~` |
 | SSH comment | ✗ | ✗ | ✗ |
 | algorithm / bits / days_left | ✓ | ✓ | ✓ |
 | check / severity | ✓ | ✓ | ✓ |
+
+`open` differs from `balanced` only for TLS assets: it adds the certificate
+details anyone can read from the handshake. SSH assets are identical under
+both; raw SSH fingerprints and paths are not sent at any level.
 
 ## Payload schema
 
@@ -123,7 +130,7 @@ is dropped at **all** levels (KVKK: never ship an email/name).
 
 ## Never sent (hard list)
 
-- Private key material (it is never even read)
+- Private key material
 - Raw comments (emails / names — KVKK)
 - Absolute file paths, usernames, machine hostnames
 - `agent_salt`
