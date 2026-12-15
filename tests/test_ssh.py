@@ -42,6 +42,8 @@ def test_non_key_line_is_ignored():
 import base64
 import struct
 
+import pytest
+
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519
 
@@ -163,3 +165,46 @@ def test_same_key_in_two_formats_is_a_duplicate(tmp_path):
     results = scan_paths([str(tmp_path)])
     assert len(results) == 2
     assert all("duplicate_private_key" in _checks(r) for r in results)
+
+
+# --- authorized_keys and known_hosts -------------------------------------------
+
+from cryptscape.scanners.ssh import _public_key_from_line
+
+_KEY = FIXTURE_PUBKEY.rsplit(" ", 1)[0]  # type + base64, no comment
+
+
+@pytest.mark.parametrize("options", [
+    "no-pty",
+    "restrict,command=\"/usr/bin/backup --all\"",
+    "command=\"echo \\\"hi, there\\\"\",no-port-forwarding",
+    "from=\"10.0.0.0/8,192.0.2.1\",No-PTY",
+])
+def test_authorized_keys_line_with_options_is_recognised(options):
+    assert _public_key_from_line(f"{options} {FIXTURE_PUBKEY}") == FIXTURE_PUBKEY
+
+
+@pytest.mark.parametrize("line", [
+    f"github.com {_KEY}",                      # known_hosts
+    f"|1|aGFzaA==|c2FsdA== {_KEY}",            # hashed known_hosts
+    f"@cert-authority *.example.com {_KEY}",   # known_hosts marker
+    f"# {FIXTURE_PUBKEY}",                     # commented-out key
+    f"command=\"unterminated {_KEY}",
+    "Host example.com",
+    "",
+])
+def test_non_key_lines_are_rejected(line):
+    assert _public_key_from_line(line) is None
+
+
+def test_authorized_keys_file_scans_keys_with_and_without_options(tmp_path):
+    path = tmp_path / "authorized_keys"
+    path.write_text(f"# deploy keys\n{FIXTURE_PUBKEY}\nrestrict,command=\"backup\" {FIXTURE_PUBKEY}\n")
+    results = scan_paths([str(path)])
+    assert [r.target for r in results] == [f"{path}#1", f"{path}#2"]
+    assert all(r.summary["fingerprint"] == FIXTURE_FINGERPRINT for r in results)
+
+
+def test_known_hosts_file_is_skipped(tmp_path):
+    (tmp_path / "known_hosts").write_text(f"github.com {_KEY}\n")
+    assert scan_paths([str(tmp_path)]) == []

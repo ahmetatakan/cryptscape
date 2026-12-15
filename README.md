@@ -101,7 +101,7 @@ Also runs as a module: `python -m cryptscape tls example.com`.
 
 - Passphrase-less private key (OpenSSH, legacy PEM and PKCS#8 formats)
 - Duplicated private key material (same key in several files)
-- Weak / dead algorithm: `ssh-dss`, RSA < 2048-bit
+- Weak / dead algorithm: `ssh-dss`, RSA < 2048-bit (also for keys in `authorized_keys`, including entries with options; `known_hosts` is skipped)
 - `ecdsa` key (RNG nonce dependence — prefer Ed25519)
 - Quantum-vulnerable key algorithm (informational)
 
@@ -128,7 +128,7 @@ Also runs as a module: `python -m cryptscape tls example.com`.
 ## Tests
 
 ```bash
-pip install pytest
+pip install -e '.[test]'
 pytest
 ```
 

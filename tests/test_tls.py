@@ -208,7 +208,7 @@ def test_scan_reads_cert_from_legacy_only_server(localhost_cert):
 import ipaddress
 
 
-def _cert_der(san_entries):
+def _cert_der(san_entries, days_valid=90):
     key = ec.generate_private_key(ec.SECP256R1())
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "legacy.example.com")])
     issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Test CA")])
@@ -219,8 +219,8 @@ def _cert_der(san_entries):
         .issuer_name(issuer)
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
-        .not_valid_before(now - datetime.timedelta(days=1))
-        .not_valid_after(now + datetime.timedelta(days=90))
+        .not_valid_before(now - datetime.timedelta(days=400))
+        .not_valid_after(now + datetime.timedelta(days=days_valid, hours=1))
     )
     if san_entries:
         builder = builder.add_extension(x509.SubjectAlternativeName(san_entries), critical=False)
@@ -253,3 +253,27 @@ def test_ip_san_appears_in_summary():
                      x509.IPAddress(ipaddress.ip_address("192.0.2.10"))])
     result = tls.analyze_cert("a.example.com:443", "a.example.com", der, "TLSv1.3")
     assert result.summary["san"] == ["a.example.com", "192.0.2.10"]
+
+
+# --- Validity window ----------------------------------------------------------
+
+@pytest.mark.parametrize(
+    ("days_valid", "check", "severity"),
+    [
+        (-3, "cert_expired", "critical"),
+        (5, "cert_expiring_soon", "high"),
+        (20, "cert_expiring_soon", "medium"),
+    ],
+)
+def test_expiry_findings(days_valid, check, severity):
+    der = _cert_der([x509.DNSName("a.example.com")], days_valid=days_valid)
+    result = tls.analyze_cert("a.example.com:443", "a.example.com", der, "TLSv1.3")
+    found = {f.check: f.severity.value for f in result.findings}
+    assert found.get(check) == severity
+
+
+def test_no_expiry_finding_for_long_lived_cert():
+    der = _cert_der([x509.DNSName("a.example.com")], days_valid=90)
+    result = tls.analyze_cert("a.example.com:443", "a.example.com", der, "TLSv1.3")
+    assert not {"cert_expired", "cert_expiring_soon"} & _checks(result)
+    assert result.summary["days_left"] == 90

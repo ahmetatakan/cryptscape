@@ -156,3 +156,10 @@ def test_corrupt_agent_config_is_not_silently_replaced(agent_config, content):
     with pytest.raises(redact.AgentConfigError):
         redact.load_agent()
     assert agent_config.read_text() == content
+
+
+def test_mask_path_does_not_treat_sibling_user_as_home(monkeypatch):
+    monkeypatch.setenv("HOME", "/home/al")
+    assert mask_path("/home/al/.ssh/id_ed25519") == "~/.ssh/id_ed25519"
+    # '/home/alice' merely shares a prefix with the home directory.
+    assert mask_path("/home/alice/.ssh/id_ed25519") == "id_ed25519"

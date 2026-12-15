@@ -100,8 +100,9 @@ def asset_id(salt: bytes, natural: str) -> str:
 def mask_path(path: str) -> str:
     """Home dir -> '~', otherwise just the file name. Drops any '#n' suffix."""
     path = path.split("#", 1)[0]
-    home = os.path.expanduser("~")
-    if home and path.startswith(home):
+    home = os.path.expanduser("~").rstrip(os.sep)
+    # Compare whole path components: '/home/al' must not match '/home/alice'.
+    if home and (path == home or path.startswith(home + os.sep)):
         return "~" + path[len(home):]
     return os.path.basename(path) or path
 

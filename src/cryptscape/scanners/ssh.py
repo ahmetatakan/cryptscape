@@ -40,6 +40,16 @@ PUBLIC_KEY_PREFIXES = (
     "sk-ecdsa-sha2-",
 )
 
+# Options that may precede the key in an authorized_keys line (sshd(8)).
+# Checking them keeps known_hosts lines, which start with a hostname, out.
+AUTHORIZED_KEYS_OPTIONS = frozenset({
+    "agent-forwarding", "cert-authority", "command", "environment", "expiry-time",
+    "from", "no-agent-forwarding", "no-port-forwarding", "no-pty", "no-touch-required",
+    "no-user-rc", "no-x11-forwarding", "permitlisten", "permitopen", "port-forwarding",
+    "principals", "pty", "restrict", "tunnel", "user-rc", "verify-required",
+    "x11-forwarding",
+})
+
 RSA_MIN_BITS = 2048
 
 # A PEM private-key header on its own line. The captured label tells the
@@ -75,6 +85,71 @@ def _finding(target: str, fingerprint: str, check: str, severity: Severity,
         detail=detail,
         recommendation=recommendation,
     )
+
+
+def _split_options(line: str) -> tuple[str, str] | None:
+    """Split 'options rest' at the first whitespace outside double quotes.
+
+    Option values such as command="..." may contain spaces and escaped
+    quotes. Returns None if the line has no such split or a quote is left open.
+    """
+    in_quotes = False
+    escaped = False
+    for index, char in enumerate(line):
+        if escaped:
+            escaped = False
+        elif char == "\\" and in_quotes:
+            escaped = True
+        elif char == '"':
+            in_quotes = not in_quotes
+        elif char.isspace() and not in_quotes:
+            return line[:index], line[index:].lstrip()
+    return None
+
+
+def _option_names(options: str) -> list[str]:
+    """Names of the comma-separated options, ignoring commas inside quotes."""
+    names: list[str] = []
+    current = ""
+    in_quotes = False
+    escaped = False
+    for char in options:
+        if escaped:
+            escaped = False
+        elif char == "\\" and in_quotes:
+            escaped = True
+        elif char == '"':
+            in_quotes = not in_quotes
+        elif char == "," and not in_quotes:
+            names.append(current)
+            current = ""
+            continue
+        current += char
+    names.append(current)
+    return [name.split("=", 1)[0].lower() for name in names]
+
+
+def _public_key_from_line(line: str) -> str | None:
+    """Return the '<type> <base64> [comment]' part of a line, or None.
+
+    Accepts a bare public key and an authorized_keys entry with leading
+    options (e.g. 'command="backup",no-pty ssh-ed25519 AAAA...'). Anything
+    else -- comments, known_hosts entries, config -- is rejected.
+    """
+    line = line.strip()
+    if not line or line.startswith("#"):
+        return None
+    if line.startswith(PUBLIC_KEY_PREFIXES):
+        return line
+    split = _split_options(line)
+    if split is None:
+        return None
+    options, rest = split
+    if not rest.startswith(PUBLIC_KEY_PREFIXES):
+        return None
+    if not all(name in AUTHORIZED_KEYS_OPTIONS for name in _option_names(options)):
+        return None
+    return rest
 
 
 def _scan_public_line(target: str, line: str) -> ScanResult | None:
@@ -249,11 +324,7 @@ def _scan_file(path: str) -> list[ScanResult]:
 
     text = data.decode("utf-8", "replace")
 
-    key_lines = [
-        ln.strip()
-        for ln in text.splitlines()
-        if ln.strip() and ln.strip().startswith(PUBLIC_KEY_PREFIXES)
-    ]
+    key_lines = [key for key in map(_public_key_from_line, text.splitlines()) if key]
     if not key_lines:
         return []  # known_hosts, config, or unrelated file
 
