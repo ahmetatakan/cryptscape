@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cryptscape"
+version = "0.0.1"
+description = "Scan remote TLS certificates and SSH keys for weak, expiring or quantum-vulnerable crypto."
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+readme = "README.md"
+keywords = ["tls", "ssh", "certificate", "security", "post-quantum", "scanner"]
+classifiers = [
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Topic :: Security :: Cryptography",
+    "Environment :: Console",
+]
+dependencies = [
+    "cryptography>=42",
+    "rich>=13",
+]
+
+[project.scripts]
+cryptscape = "cryptscape.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
