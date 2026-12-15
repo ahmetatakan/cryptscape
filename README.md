@@ -54,7 +54,7 @@ cryptscape tls example.com --emit-report                 # balanced (default)
 cryptscape tls example.com --emit-report --policy open   # adds public cert details (SAN, issuer, fingerprint)
 ```
 
-See **[docs/agent-payload.md](docs/agent-payload.md)** for the payload schema, the opaque-id scheme and the redaction policies.
+See **[docs/agent-payload.md](https://github.com/ahmetatakan/cryptscape/blob/main/docs/agent-payload.md)** for the payload schema, the opaque-id scheme and the redaction policies.
 
 ### Monitor (scheduled)
 
@@ -74,7 +74,7 @@ cryptscape monitor --hosts hosts.txt --state state.json
 cryptscape monitor --hosts hosts.txt --state state.json --webhook https://hooks.example.com/...
 ```
 
-See **[docs/monitoring.md](docs/monitoring.md)** for the full monitoring model: state file, change types, webhook payload schema, security notes, and cron / systemd-timer setup.
+See **[docs/monitoring.md](https://github.com/ahmetatakan/cryptscape/blob/main/docs/monitoring.md)** for the full monitoring model: state file, change types, webhook payload schema, security notes, and cron / systemd-timer setup.
 
 Also runs as a module: `python -m cryptscape tls example.com`.
 
@@ -118,7 +118,7 @@ Also runs as a module: `python -m cryptscape tls example.com`.
 1. ✅ Remote TLS certificate scanning (CLI, JSON)
 2. ✅ Local SSH key scanning (passphrase, duplicates, weak algorithms)
 3. ✅ Scheduled monitoring + alerting (baseline diff, webhook)
-4. ✅ Masked agent report (opaque ids, redaction policies) — see [docs/agent-payload.md](docs/agent-payload.md)
+4. ✅ Masked agent report (opaque ids, redaction policies) — see [docs/agent-payload.md](https://github.com/ahmetatakan/cryptscape/blob/main/docs/agent-payload.md)
 5. Hosted backend: `--send` transport + dashboard (the paid layer)
 6. Remote SSH host key algorithm scanning
 7. Proxy detection via IP ranges (catches CDN-fronted origins issuer alone misses)
